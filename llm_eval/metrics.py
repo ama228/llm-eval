@@ -160,3 +160,76 @@ def response_length(text: str) -> dict[str, int]:
         "sentences": len([s for s in sentences if s.strip()]),
         "lines": len(text.splitlines()),
     }
+
+
+def _get_ngrams(tokens: list[str], n: int) -> list[tuple[str, ...]]:
+    """Extract n-grams from a token list."""
+    return [tuple(tokens[i:i + n]) for i in range(len(tokens) - n + 1)]
+
+
+def bleu_score(
+    predicted: str,
+    reference: str,
+    max_n: int = 4,
+    weights: list[float] | None = None,
+) -> dict[str, float]:
+    """Compute BLEU score for a predicted string against a reference.
+
+    A simplified version of the standard MT metric, adapted for
+    LLM evaluation. Handles the common case where you have a single
+    reference (multi-ref is overkill for most eval pipelines).
+
+    Returns dict with individual n-gram precisions and the combined score.
+    """
+    import math
+
+    pred_tokens = predicted.lower().split()
+    ref_tokens = reference.lower().split()
+
+    if not pred_tokens or not ref_tokens:
+        return {"bleu": 0.0, **{f"p{i}": 0.0 for i in range(1, max_n + 1)}}
+
+    if weights is None:
+        weights = [1.0 / max_n] * max_n
+
+    precisions = {}
+    for n in range(1, max_n + 1):
+        pred_ngrams = _get_ngrams(pred_tokens, n)
+        ref_ngrams = _get_ngrams(ref_tokens, n)
+
+        if not pred_ngrams:
+            precisions[n] = 0.0
+            continue
+
+        # count matches (clipped to reference counts)
+        ref_counts: dict[tuple, int] = {}
+        for ng in ref_ngrams:
+            ref_counts[ng] = ref_counts.get(ng, 0) + 1
+
+        clipped = 0
+        for ng in pred_ngrams:
+            if ref_counts.get(ng, 0) > 0:
+                clipped += 1
+                ref_counts[ng] -= 1
+
+        precisions[n] = clipped / len(pred_ngrams)
+
+    # brevity penalty
+    bp = 1.0
+    if len(pred_tokens) < len(ref_tokens):
+        bp = math.exp(1 - len(ref_tokens) / len(pred_tokens))
+
+    # geometric mean of precisions
+    log_avg = 0.0
+    for n in range(1, max_n + 1):
+        if precisions[n] == 0:
+            return {"bleu": 0.0, **{f"p{i}": precisions.get(i, 0.0) for i in range(1, max_n + 1)}}
+        log_avg += weights[n - 1] * math.log(precisions[n])
+
+    bleu = bp * math.exp(log_avg)
+
+    result = {"bleu": bleu}
+    for n in range(1, max_n + 1):
+        result[f"p{n}"] = precisions[n]
+
+    return result
